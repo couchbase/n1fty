@@ -108,7 +108,7 @@ func NewFTSIndexer(serverIn, namespace, keyspace string) (datastore.Indexer,
 	setLoggerCallback()
 
 	logging.Infof("n1fty: NewFTSIndexer, server: %v, namespace: %v, keyspace: %v",
-		serverIn, namespace, keyspace)
+		util.URLWithoutUserInfo(serverIn), namespace, keyspace)
 
 	return newFTSIndexer(serverIn, namespace, keyspace, "", "", keyspace)
 }
@@ -119,7 +119,7 @@ func NewFTSIndexer2(serverIn, namespace, bucket, scope, keyspace string) (
 	setLoggerCallback()
 
 	logging.Infof("n1fty: NewFTSIndexer2, server: %v, namespace: %v, bucket: %v,"+
-		" scope: %v, keyspace: %v", serverIn, namespace, bucket, scope, keyspace)
+		" scope: %v, keyspace: %v", util.URLWithoutUserInfo(serverIn), namespace, bucket, scope, keyspace)
 
 	return newFTSIndexer(serverIn, namespace, bucket, scope, keyspace, keyspace)
 }
@@ -138,7 +138,7 @@ func newFTSIndexer(serverIn, namespace, bucket, scope, collection, keyspace stri
 	}
 
 	indexer := &FTSIndexer{
-		serverURL:       svrs[0],
+		serverURL:       util.URLWithoutUserInfo(svrs[0]),
 		namespace:       namespace,
 		keyspace:        keyspace,
 		bucket:          bucketName,
