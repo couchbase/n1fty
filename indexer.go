@@ -183,21 +183,59 @@ func (i *FTSIndexer) SetConnectionSecurityConfig(
 	// Datastore.SetConnectionSecurityConfig
 }
 
-// return true if refresh succeeded
-func refreshSecurityConfig(conf *datastore.ConnectionSecurityConfig) bool {
-	logging.Infof("n1fty: Receive security change notification")
-	if conf == nil {
-		logging.Warnf("n1fty: cannot refresh certificate, nil connection " +
-			"security config")
-		return false
-	}
-
+// loadCertificates loads into sc the certificates named by conf.
+func loadCertificates(conf *datastore.ConnectionSecurityConfig,
+	sc *securityConfig) error {
 	if len(conf.CertFile) == 0 || len(conf.KeyFile) == 0 {
-		logging.Warnf("n1fty: cannot refresh certificate, certificate location " +
-			"is missing")
-		return false
+		return fmt.Errorf("certificate location is missing")
 	}
 
+	certificate, err := cbtls.LoadX509KeyPair(conf.CertFile, conf.KeyFile,
+		conf.TLSConfig.PrivateKeyPassphrase)
+	if err != nil {
+		return fmt.Errorf("failed to generate SSL certificate, err: %v", err)
+	}
+
+	caFile := conf.CAFile
+	if len(caFile) == 0 {
+		caFile = conf.CertFile
+	}
+
+	certInBytes, err := os.ReadFile(caFile)
+	if err != nil {
+		return fmt.Errorf("failed to load certificate file, err: %v", err)
+	}
+	// An empty or partly written CA file is not loaded either.
+	if !x509.NewCertPool().AppendCertsFromPEM(certInBytes) {
+		return fmt.Errorf("no CA certificates could be parsed from %v", caFile)
+	}
+
+	var clientCertificate *tls.Certificate
+	if conf.TLSConfig.ShouldClientsUseClientCert {
+		cert, err := cbtls.LoadX509KeyPair(conf.InternalClientCertFile,
+			conf.InternalClientKeyFile, conf.TLSConfig.ClientPrivateKeyPassphrase)
+		if err != nil {
+			return fmt.Errorf("failed to generate client certificate, err: %v", err)
+		}
+		clientCertificate = &cert
+	}
+
+	sc.certificate = &certificate
+	sc.certInBytes = certInBytes
+	sc.clientCertificate = clientCertificate
+	return nil
+}
+
+// refreshSecurityConfig applies the new security settings, the encryption
+// settings even when the certificates can't be loaded. In that case the
+// certificates loaded before are kept. Without any, SSL connections can't be
+// made, so when encryption is on no connections are made at all: requests
+// fail until the certificates load rather than go out unencrypted.
+//
+// Returns whether the connection pools must be updated: always when the
+// certificates load, otherwise only if the settings that pick the type of
+// connection changed.
+func refreshSecurityConfig(conf *datastore.ConnectionSecurityConfig) bool {
 	newSecurityConfig := &securityConfig{
 		tlsPreference:              &conf.TLSConfig,
 		clientAuthType:             &conf.TLSConfig.ClientAuthType,
@@ -206,37 +244,30 @@ func refreshSecurityConfig(conf *datastore.ConnectionSecurityConfig) bool {
 		shouldClientsUseClientCert: conf.TLSConfig.ShouldClientsUseClientCert,
 	}
 
-	certificate, err := cbtls.LoadX509KeyPair(conf.CertFile, conf.KeyFile,
-		conf.TLSConfig.PrivateKeyPassphrase)
+	err := loadCertificates(conf, newSecurityConfig)
+	if err == nil {
+		// used to get cluster level options like bleveMaxResultWindow
+		err = updateHttpClient(newSecurityConfig.certInBytes)
+	}
 	if err != nil {
-		logging.Fatalf("n1fty: Failed to generate SSL certificate, err: %v", err)
-		return false
-	}
-	newSecurityConfig.certificate = &certificate
+		prev := loadSecurityConfig()
+		newSecurityConfig.certificate = prev.certificate
+		newSecurityConfig.certInBytes = prev.certInBytes
+		newSecurityConfig.clientCertificate = prev.clientCertificate
+		updateSecurityConfig(newSecurityConfig)
 
-	caFile := conf.CAFile
-	if len(caFile) == 0 {
-		caFile = conf.CertFile
-	}
-
-	newSecurityConfig.certInBytes, err = os.ReadFile(caFile)
-	if err != nil {
-		logging.Fatalf("n1fty: Failed to load certificate file, err: %v", err)
-		return false
-	}
-
-	if newSecurityConfig.shouldClientsUseClientCert {
-		clientCertificate, err := cbtls.LoadX509KeyPair(conf.InternalClientCertFile,
-			conf.InternalClientKeyFile, conf.TLSConfig.ClientPrivateKeyPassphrase)
-		if err != nil {
-			logging.Fatalf("n1fty: Failed to generate client certificate, err: %v", err)
-			return false
+		if newSecurityConfig.encryptionEnabled {
+			logging.Errorf("n1fty: cannot refresh certificates, keeping the "+
+				"ones loaded before; with none, no connections are made to "+
+				"the search nodes until they load, err: %v", err)
+		} else {
+			logging.Warnf("n1fty: cannot refresh certificates, err: %v", err)
 		}
-		newSecurityConfig.clientCertificate = &clientCertificate
+		return newSecurityConfig.encryptionEnabled != prev.encryptionEnabled ||
+			newSecurityConfig.disableNonSSLPorts != prev.disableNonSSLPorts ||
+			newSecurityConfig.shouldClientsUseClientCert !=
+				prev.shouldClientsUseClientCert
 	}
-
-	// used to get cluster level options like bleveMaxResultWindow
-	updateHttpClient(newSecurityConfig.certInBytes)
 
 	updateSecurityConfig(newSecurityConfig)
 
@@ -248,12 +279,21 @@ func refreshSecurityConfig(conf *datastore.ConnectionSecurityConfig) bool {
 
 // Indexer agnostic
 func SetConnectionSecurityConfig(conf *datastore.ConnectionSecurityConfig) {
-	if !refreshSecurityConfig(conf) {
+	logging.Infof("n1fty: Receive security change notification")
+	if conf == nil {
+		logging.Warnf("n1fty: cannot refresh certificate, nil connection " +
+			"security config")
 		return
 	}
 
+	// Under the lock, so that concurrent refreshes don't interleave keeping
+	// the previous certificates.
 	ftsClientInst.m.Lock()
 	defer ftsClientInst.m.Unlock()
+
+	if !refreshSecurityConfig(conf) {
+		return
+	}
 
 	err := ftsClientInst.updateConnPoolsLOCKED(securityConfigChange)
 	if err != nil {
@@ -733,18 +773,23 @@ var HttpClientTimeout = 60 * time.Second
 var httpClientM sync.RWMutex
 var httpClient *http.Client
 
-func updateHttpClient(certInBytes []byte) {
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{},
+// updateHttpClient replaces the HTTP client with one that verifies server
+// certificates against the CA certificates in certInBytes. If none can be
+// parsed, the client is left as it is: server certificates are always
+// verified.
+func updateHttpClient(certInBytes []byte) error {
+	rootCAs := x509.NewCertPool()
+	if !rootCAs.AppendCertsFromPEM(certInBytes) {
+		return fmt.Errorf("no CA certificates could be parsed for the " +
+			"HTTP client")
 	}
 
-	rootCAs := x509.NewCertPool()
-	if ok := rootCAs.AppendCertsFromPEM(certInBytes); ok {
-		transport.TLSClientConfig.RootCAs = rootCAs
-		_ = http2.ConfigureTransport(transport)
-	} else {
-		transport.TLSClientConfig.InsecureSkipVerify = true
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			RootCAs: rootCAs,
+		},
 	}
+	_ = http2.ConfigureTransport(transport)
 
 	client := &http.Client{
 		Timeout:   HttpClientTimeout,
@@ -754,6 +799,7 @@ func updateHttpClient(certInBytes []byte) {
 	httpClientM.Lock()
 	httpClient = client
 	httpClientM.Unlock()
+	return nil
 }
 
 func obtainHttpClient() *http.Client {
