@@ -143,10 +143,24 @@ func (c *ftsClient) resetLOCKED() {
 	}
 }
 
+// sslReady reports whether sc has the certificates that SSL connections to
+// the search nodes need.
+func (sc *securityConfig) sslReady() bool {
+	return len(sc.certInBytes) > 0
+}
+
 func (c *ftsClient) updateConnTypeLOCKED() {
 	secConfig := loadSecurityConfig()
 	if secConfig.encryptionEnabled && c.sslHostsAvailable {
-		c.connType = sslConn
+		if secConfig.sslReady() {
+			c.connType = sslConn
+		} else {
+			// MB-75935: don't fall back to non-SSL connections.
+			logging.Errorf("n1fty: encryption is enabled but the " +
+				"certificates aren't loaded, no connections are made " +
+				"to the search nodes")
+			c.connType = __nilConnType
+		}
 	} else if !secConfig.disableNonSSLPorts && c.nonSslHostsAvailable {
 		c.connType = nonSslConn
 	} else {
