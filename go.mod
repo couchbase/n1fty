@@ -46,8 +46,6 @@ replace github.com/couchbase/gocbcrypto => ../gocbcrypto
 
 replace github.com/couchbase/logstats => ../logstats
 
-replace golang.org/x/text => golang.org/x/text v0.4.0
-
 require (
 	github.com/blevesearch/bleve/v2 v2.6.5-0.20261202185417-862ce8b5540f
 	github.com/blevesearch/sear v0.4.3
@@ -264,12 +262,12 @@ require (
 	gocloud.dev v0.45.0 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20260218203240-3dfff04db8fa // indirect
-	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	google.golang.org/api v0.278.0 // indirect
