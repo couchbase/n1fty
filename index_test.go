@@ -1498,7 +1498,7 @@ func TestFlexPushDownOrderOverField(t *testing.T) {
 	}
 
 	expectSearchQuery := `{"from":0,"query":{"field":"type","term":"XYZ"},` +
-		`"score":"none","size":5,"sort":["name"]}`
+		`"score":"none","size":5,"sort":[{"by":"field","field":"name","missing":"first"}]}`
 	var expectQuery map[string]interface{}
 	_ = json.Unmarshal([]byte(expectSearchQuery), &expectQuery)
 
@@ -1528,6 +1528,62 @@ func TestFlexPushDownOrderOverField(t *testing.T) {
 
 		if !reflect.DeepEqual(gotQuery, expectQuery) {
 			t.Fatalf("Unexpected search query for index-%d, %s", i+1, resp.SearchQuery)
+		}
+	}
+}
+
+// bleve has documents without the field last, N1QL has them first in ascending order
+func TestFlexPushDownOrderNullsPosition(t *testing.T) {
+	queryExp, err := parser.Parse(`t.type = "XYZ"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	index, err := setupSampleIndex(util.SampleIndexDefDynamicWithAnalyzerKeyword)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		orderBy    string
+		descending bool
+		nullsPos   uint32
+		expect     string
+	}{
+		{"t.name", false, 0, `[{"by":"field","field":"name","missing":"first"}]`},
+		{"t.name", false, datastore.ORDER_NULLS_LAST, `["name"]`},
+		{"t.name", true, 0, `["-name"]`},
+		{"t.name", true, datastore.ORDER_NULLS_FIRST, `["-name"]`}, // query has this for the default of DESC
+		{"META(t).id", false, 0, `["_id"]`},
+		{"META(t).id", true, 0, `["-_id"]`},
+		{"t", false, 0, ``}, // whole document
+	} {
+		orderByExp, err := parser.Parse(test.orderBy)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, err := index.SargableFlex("0", &datastore.FTSFlexRequest{
+			Keyspace:      "t",
+			Pred:          queryExp,
+			CheckPageable: true,
+			Order: []*datastore.SortTerm{
+				&datastore.SortTerm{Expr: orderByExp, Descending: test.descending, NullsPos: test.nullsPos},
+			},
+			Limit: 5,
+		})
+		if resp == nil {
+			t.Fatalf("%+v: expected query to be SARGABLE, err: %v", test, err)
+		}
+
+		var got struct {
+			Sort json.RawMessage `json:"sort"`
+		}
+		if err := json.Unmarshal([]byte(resp.SearchQuery), &got); err != nil {
+			t.Fatal(err)
+		}
+		if string(got.Sort) != test.expect {
+			t.Errorf("%+v: got sort: %s", test, got.Sort)
 		}
 	}
 }

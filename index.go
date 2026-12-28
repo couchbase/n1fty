@@ -910,7 +910,8 @@ func (i *FTSIndex) SargableFlex(requestId string,
 						sortStr = "_id"
 					} else if sortDetails != nil {
 						alias, orderBy, err := expression.PathString(req.Order[i].Expr)
-						if err != nil || alias != req.Keyspace {
+						if err != nil || alias != req.Keyspace || orderBy == "" {
+							// not a field, orderBy is empty for the whole document
 							sortable = false
 							break
 						}
@@ -933,7 +934,17 @@ func (i *FTSIndex) SargableFlex(requestId string,
 					}
 
 					sortOrder = append(sortOrder, sortStr)
-					sortOrderVals = append(sortOrderVals, value.NewValue(sortStr))
+					if !req.Order[i].Descending && sortStr != "_id" &&
+						req.Order[i].NullsPos != datastore.ORDER_NULLS_LAST {
+						// N1QL has missing values first in ascending order, bleve's default is last
+						sortOrderVals = append(sortOrderVals, value.NewValue(map[string]interface{}{
+							"by":      "field",
+							"field":   sortStr,
+							"missing": "first",
+						}))
+					} else {
+						sortOrderVals = append(sortOrderVals, value.NewValue(sortStr))
+					}
 				}
 
 				if sortable {

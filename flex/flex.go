@@ -223,7 +223,11 @@ func (fi *FlexIndex) SargableCombo(ids Identifiers, e expression.Expression,
 	}
 
 	if _, ok := e.(*expression.In); ok { // Handle IN composite.
-		return fi.SargableComposite(ids, collectDisjunctExprs(resolveExpr(e), nil), requestedTypes, eFTs, "disjunct")
+		// Only when resolved to an OR. The list is not known otherwise (ex: a field, subquery,
+		// parameter without a value) or is empty: not-sargable.
+		if or, ok := resolveExpr(e).(*expression.Or); ok {
+			return fi.SargableComposite(ids, collectDisjunctExprs(or, nil), requestedTypes, eFTs, "disjunct")
+		}
 	}
 
 	if a, ok := e.(*expression.Any); ok { // Handle ANY-SATISFIES.
