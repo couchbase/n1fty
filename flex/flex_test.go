@@ -2734,6 +2734,55 @@ func TestFlexSargable(t *testing.T) {
 	}
 }
 
+// IN with a list that isn't known when planning can't be resolved to an OR.
+func TestFlexSargableInList(t *testing.T) {
+	fields := FieldInfos{
+		&FieldInfo{FieldPath: []string{"a"}, FieldType: "text"},
+		&FieldInfo{FieldPath: []string{"b"}, FieldType: "text"},
+	}
+	fi := &FlexIndex{IndexedFields: fields}
+	for _, fieldInfo := range fields {
+		fi.SupportedExprs = append(fi.SupportedExprs, &SupportedExprCmpFieldConstant{
+			Cmp:       "eq",
+			FieldPath: fieldInfo.FieldPath,
+			ValueType: "text",
+		})
+	}
+	identifiers := Identifiers{Identifier{Name: "t"}}
+
+	for _, test := range []struct {
+		where    string
+		sargable bool
+	}{
+		{`t.a IN ["x", "y"]`, true},
+		{`t.a IN ["x"]`, true},
+		{`t.a IN t.c`, false},
+		{`t.a IN t.b`, false},
+		{`t.a IN (SELECT RAW 1)`, false},
+		{`t.a IN $list`, false},
+		{`t.a IN []`, false},
+		{`t.a IN "x"`, false},
+		{`t.a IN SPLIT(t.c)`, false},
+		{`t.b = "x" AND t.a IN t.c`, true},
+		{`t.b = "x" AND t.a IN $list`, true},
+		{`t.b = "x" OR t.a IN t.c`, false},
+		{`t.b = "x" AND (t.a = "y" OR t.a IN t.c)`, true},
+		{`t.b = "x" AND NOT (t.a IN t.c)`, true},
+	} {
+		s := parseStatement(t, "SELECT * FROM `bucket` AS t WHERE "+test.where)
+		tracks, needsFiltering, _, err := fi.Sargable(identifiers, s.Where(), nil, nil)
+		if err != nil {
+			t.Errorf("%s: unexpected error %v", test.where, err)
+		}
+		if (len(tracks) > 0) != test.sargable {
+			t.Errorf("%s: expected sargable %v, got %v", test.where, test.sargable, tracks)
+		}
+		if exact := strings.Contains(test.where, `IN ["`); needsFiltering == exact {
+			t.Errorf("%s: unexpected filtering %v", test.where, needsFiltering)
+		}
+	}
+}
+
 // Recursively gather UNNEST bindings.
 func gatherUnnestBindings(f algebra.FromTerm, a expression.Bindings) expression.Bindings {
 	if f == nil {
