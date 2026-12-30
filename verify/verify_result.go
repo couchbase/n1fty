@@ -216,7 +216,7 @@ func (v *VerifyCtx) Evaluate(item value.Value) (bool, errors.Error) {
 		}
 	}
 
-	doc := item.Actual()
+	doc, _ := plainValue(item.Actual())
 	if v.docConfig != nil {
 		bdoc := v.docConfig.BuildDocumentFromObj([]byte(key), doc, v.defaultType)
 		if strings.HasPrefix(v.docConfig.Mode, "scope.collection.") &&
@@ -255,6 +255,55 @@ func (v *VerifyCtx) Evaluate(item value.Value) (bool, errors.Error) {
 	}
 
 	return true, nil
+}
+
+// plainValue returns val without any value.Value in it: a document changed by
+// a query or a transaction can have them, at any level, and bleve finds nothing
+// in them. The document isn't modified, a part of it is copied only if needed.
+func plainValue(val interface{}) (rv interface{}, copied bool) {
+	switch val := val.(type) {
+	case value.Value:
+		rv, _ = plainValue(val.Actual())
+		return rv, true
+	case map[string]interface{}:
+		var m map[string]interface{}
+		for k, e := range val {
+			if pe, ok := plainValue(e); ok {
+				if m == nil {
+					m = make(map[string]interface{}, len(val))
+					for k1, e1 := range val {
+						m[k1] = e1
+					}
+				}
+				m[k] = pe
+			}
+		}
+		if m != nil {
+			return m, true
+		}
+	case []interface{}:
+		var a []interface{}
+		for i, e := range val {
+			if pe, ok := plainValue(e); ok {
+				if a == nil {
+					a = make([]interface{}, len(val))
+					copy(a, val)
+				}
+				a[i] = pe
+			}
+		}
+		if a != nil {
+			return a, true
+		}
+	case value.Values:
+		a := make([]interface{}, len(val))
+		for i, e := range val {
+			a[i], _ = plainValue(e)
+		}
+		return a, true
+	}
+
+	return val, false
 }
 
 // -----------------------------------------------------------------------------

@@ -10,6 +10,7 @@ package verify
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/blevesearch/bleve/v2"
@@ -1315,5 +1316,73 @@ func TestMB53231(t *testing.T) {
 
 	if !got {
 		t.Fatal("Expected key to pass evaluation")
+	}
+}
+
+// Documents changed by a query or a transaction have value.Value in them
+func TestMB76806(t *testing.T) {
+	raw := `{"title": "red apple", "tags": ["red", "fruit"], "items": [{"name": "pen", "colors": ["blue"]}],
+		"info": {"color": "green", "sizes": [1, 2]}, "loc": [-122.4, 37.7], "none": null}`
+
+	docs := map[string]value.Value{"unchanged": value.NewValue([]byte(raw))}
+
+	changed := value.NewValue([]byte(raw)).CopyForUpdate()
+	changed.SetField("seen", value.TRUE_VALUE)
+	docs["changed"] = changed
+
+	fields := map[string]interface{}{}
+	for _, f := range []string{"title", "tags", "items", "info", "loc", "none"} {
+		fields[f], _ = value.NewValue([]byte(raw)).Field(f)
+	}
+	docs["new"] = value.NewAnnotatedValue(fields)
+
+	nested := value.NewValue([]byte(raw)).CopyForUpdate()
+	items, _ := nested.Field("items")
+	item, _ := items.Index(0)
+	item.SetField("colors", value.NewValue([]interface{}{value.NewValue("blue")}))
+	docs["nested"] = nested
+
+	for name, doc := range docs {
+		before := doc.Copy()
+		for _, test := range []struct {
+			query    string
+			expected bool
+		}{
+			{`{"match": "apple", "field": "title"}`, true},
+			{`{"match": "red", "field": "tags"}`, true},
+			{`{"match": "blue", "field": "tags"}`, false},
+			{`{"match": "pen", "field": "items.name"}`, true},
+			{`{"match": "blue", "field": "items.colors"}`, true},
+			{`{"match": "green", "field": "info.color"}`, true},
+			{`{"min": 2, "max": 3, "field": "info.sizes"}`, true},
+			{`{"min": 3, "max": 4, "field": "info.sizes"}`, false},
+		} {
+			v, err := NewVerify("`bucket`", "", value.NewValue([]byte(test.query)), nil, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := v.Evaluate(doc); err != nil || got != test.expected {
+				t.Errorf("%s document, %s: expected %v, got %v %v", name, test.query, test.expected, got, err)
+			}
+		}
+		if !doc.EquivalentTo(before) {
+			t.Errorf("%s document has been modified: %s, before %s", name, doc, before)
+		}
+	}
+}
+
+func TestPlainValue(t *testing.T) {
+	plain := map[string]interface{}{"a": []interface{}{1.0, map[string]interface{}{"b": "c"}}, "d": nil}
+	if rv, copied := plainValue(plain); copied || !reflect.DeepEqual(rv, plain) {
+		t.Errorf("unexpected copy %v %v", copied, rv)
+	}
+
+	mixed := map[string]interface{}{"a": []interface{}{1.0, map[string]interface{}{"b": value.NewValue("c")}},
+		"d": value.NULL_VALUE}
+	if rv, copied := plainValue(mixed); !copied || !reflect.DeepEqual(rv, plain) {
+		t.Errorf("expected %v, got %v %v", plain, rv, copied)
+	}
+	if _, ok := mixed["d"].(value.Value); !ok {
+		t.Errorf("the argument has been modified: %v", mixed)
 	}
 }
